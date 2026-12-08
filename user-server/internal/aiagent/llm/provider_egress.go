@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -42,14 +43,31 @@ func (errProviderBaseURLBlocked) Error() string {
 // 进程内存交给对端。超限直接报错，不静默截断。
 const maxLLMResponseBytes int64 = 32 << 20
 
+// allowInsecureBaseURL 是否放开「明文 http + 私网/环回基址」限制。
+//
+// 默认关闭（fail-closed）：租户可写的 provider 基址只允许 https 公网目标，
+// 避免 API Key 明文出网、避免认证后 SSRF 打内网管理面。
+// 部署方显式设 LLM_ALLOW_INSECURE_BASE_URL=1 时放开——典型场景：模型网关
+// （one-api / vLLM / 内网推理服务）与 user-server 同处可信内网且只能走 http。
+// 开启后仍保留的防线：拒绝 userinfo、fragment、反斜杠、云元数据主机名。
+func allowInsecureBaseURL() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LLM_ALLOW_INSECURE_BASE_URL"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 // ValidateProviderBaseURL 配置期 provider 基址校验（租户/管理写口）。
 //
 // 策略：
 //   - 只允许 https。明文 http 会把租户 API Key 暴露给链路上的任何中间人；
 //     平台自有的内网/本地推理 provider 走 config.yaml 装配，不经本函数。
+//     LLM_ALLOW_INSECURE_BASE_URL=1 时放开 http（见 allowInsecureBaseURL）。
 //   - 拒绝 URL 内嵌 userinfo（`https://key@host` 会把凭据写进日志/错误文本）。
 //   - 主机为 IP 字面量或可解析域名时，逐 IP 拒绝环回/私网/链路本地/未指定/
-//     CGNAT/云元数据（urlguard.CheckIP 是唯一事实源）。
+//     CGNAT/云元数据（urlguard.CheckIP 是唯一事实源）。该步同样受上述开关控制。
 //   - 域名解析失败时不硬拒（离线单测/构建机无 DNS），拨号期 GuardedTransport
 //     仍会复校——这是「配置期 + 运行期」两层里的第二层。
 func ValidateProviderBaseURL(raw string) error {
@@ -57,10 +75,13 @@ func ValidateProviderBaseURL(raw string) error {
 	if err != nil {
 		return fmt.Errorf("%w: 解析失败: %v", ErrProviderBaseURLBlocked, err)
 	}
+	allowInsecure := allowInsecureBaseURL()
 	switch u.Scheme {
 	case "https":
 	case "http":
-		return fmt.Errorf("%w: 仅允许 https，实际 %q（明文 http 会暴露 API Key）", ErrProviderBaseURLBlocked, u.Scheme)
+		if !allowInsecure {
+			return fmt.Errorf("%w: 仅允许 https，实际 %q（明文 http 会暴露 API Key；如需内网明文网关请设 LLM_ALLOW_INSECURE_BASE_URL=1）", ErrProviderBaseURLBlocked, u.Scheme)
+		}
 	case "":
 		return fmt.Errorf("%w: 缺少 scheme（需要 https://）", ErrProviderBaseURLBlocked)
 	default:
@@ -79,14 +100,19 @@ func ValidateProviderBaseURL(raw string) error {
 		return fmt.Errorf("%w: 缺少主机名", ErrProviderBaseURLBlocked)
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if err := urlguard.CheckIP(ip); err != nil {
+		if err := urlguard.CheckIP(ip); err != nil && !allowInsecure {
 			return fmt.Errorf("%w: %v", ErrProviderBaseURLBlocked, err)
 		}
 		return nil
 	}
 	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
-	case "localhost", "localhost.localdomain", "metadata.google.internal", "metadata":
+	case "metadata.google.internal", "metadata":
+		// 云元数据端点永远不是合法模型网关，开关也不放行。
 		return fmt.Errorf("%w: 拒绝内部/元数据主机名 %q", ErrProviderBaseURLBlocked, host)
+	case "localhost", "localhost.localdomain":
+		if !allowInsecure {
+			return fmt.Errorf("%w: 拒绝内部/元数据主机名 %q", ErrProviderBaseURLBlocked, host)
+		}
 	}
 	ips, lookupErr := net.LookupIP(host)
 	if lookupErr != nil || len(ips) == 0 {
@@ -94,7 +120,7 @@ func ValidateProviderBaseURL(raw string) error {
 		return nil
 	}
 	for _, ip := range ips {
-		if err := urlguard.CheckIP(ip); err != nil {
+		if err := urlguard.CheckIP(ip); err != nil && !allowInsecure {
 			return fmt.Errorf("%w: %s → %v", ErrProviderBaseURLBlocked, host, err)
 		}
 	}
@@ -122,10 +148,17 @@ func ValidateProviderAPIType(apiType string) error {
 //
 //   - Transport 走 urlguard.GuardedTransport：拨号期逐 IP 复校，DNS rebinding 无效；
 //     刻意不设 Proxy，避免环境代理把目标换掉。
+//     LLM_ALLOW_INSECURE_BASE_URL=1 时改用无拨号期复校的 Transport——开关声明
+//     「模型网关在内网」，内网地址正是合法目标（否则配置期放行、调用期仍被拒）。
 //   - 不跟随重定向：3xx 原样返回（目标不在校验范围内，且 Authorization 会被带过去）。
 //   - Timeout 由调用方按 provider/route 控制，这里只兜底连接级超时。
 func guardedLLMHTTPClient() *http.Client {
-	tr := urlguard.GuardedTransport()
+	var tr *http.Transport
+	if allowInsecureBaseURL() {
+		tr = &http.Transport{}
+	} else {
+		tr = urlguard.GuardedTransport()
+	}
 	tr.MaxIdleConnsPerHost = 8
 	tr.IdleConnTimeout = 90 * time.Second
 	return &http.Client{

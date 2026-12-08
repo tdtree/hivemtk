@@ -365,15 +365,27 @@ async function submitSiteRegister () {
     regulatory_ack: form.regulatory_ack,
     agreement_version: notice.value.agreement_version
   })
-  ElNotification({
-    type: 'success',
-    title: '注册成功！',
-    message: '账号注册成功，已为您自动登录。',
-    duration: 0
-  })
   const token = res?.token || res?.data?.token || ''
   const user = res?.user || res?.data?.user || {}
+  // 待审核（后端 STAFF_REGISTER_APPROVAL=1）：无 token，账号需管理员启用后才可登录
+  const pending = !!(res?.pending ?? res?.data?.pending)
+  if (pending) {
+    ElNotification({
+      type: 'info',
+      title: '注册已提交',
+      message: '账号需管理员审核通过后才能登录，请耐心等待。',
+      duration: 0
+    })
+    router.push('/login')
+    return
+  }
   if (token) {
+    ElNotification({
+      type: 'success',
+      title: '注册成功！',
+      message: '账号注册成功，已为您自动登录。',
+      duration: 0
+    })
     userStore.login({
       ...user,
       username: user.username || form.username,
@@ -403,14 +415,26 @@ async function submitJoinTenant (tenantCode) {
     agreement_version: notice.value.agreement_version
   })
   const joinedCode = res?.tenant_code || res?.data?.tenant_code || tenantCode
+  const token = res?.token || res?.data?.token || ''
+  const user = res?.user || res?.data?.user || {}
+  // 待审核：与站点注册同一开关（后端 STAFF_REGISTER_APPROVAL=1）
+  const pending = !!(res?.pending ?? res?.data?.pending)
+  if (pending) {
+    ElNotification({
+      type: 'info',
+      title: '注册已提交',
+      message: `已提交加入「${joinedCode}」的申请，需管理员审核通过后才能登录。`,
+      duration: 0
+    })
+    router.push('/login')
+    return
+  }
   ElNotification({
     type: 'success',
     title: '注册成功！',
     message: `已加入商户，租户代码：${joinedCode}。登录时请填写该租户代码（用户名或邮箱登录均可）。`,
     duration: 0
   })
-  const token = res?.token || res?.data?.token || ''
-  const user = res?.user || res?.data?.user || {}
   if (token) {
     userStore.login({
       ...user,

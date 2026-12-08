@@ -48,6 +48,9 @@ type LoginResponse struct {
 	// 租户归属（off 模式省略，存量前端零适配）
 	TenantID   uint   `json:"tenant_id,omitempty"`
 	TenantCode string `json:"tenant_code,omitempty"`
+	// Pending 自助注册待管理员审核（STAFF_REGISTER_APPROVAL 开启时）：
+	// 无 token，前端据此提示「已提交，待审核」而不是「已自动登录」。
+	Pending bool `json:"pending,omitempty"`
 }
 
 // SystemUserResponse 系统用户响应
@@ -650,6 +653,14 @@ func (s *AuthService) Register(ctx context.Context, req *RegisterRequest) (*Logi
 		return nil, err
 	}
 
+	// 员工自助注册审核（STAFF_REGISTER_APPROVAL）：开启时落「待审核」态，
+	// 由管理员在人员管理页启用后可用；默认关闭，行为与上游一致。
+	approvalRequired := staffRegisterNeedsApproval()
+	role, status, enabled := model.SystemUserRoleUser, 1, true
+	if approvalRequired {
+		role, status, enabled = model.SystemRoleCodeStaff, 0, false
+	}
+
 	user := &model.SystemUser{
 		TenantID: tenantID,
 		Username: username,
@@ -657,13 +668,29 @@ func (s *AuthService) Register(ctx context.Context, req *RegisterRequest) (*Logi
 		Email:    email,
 		Phone:    strings.TrimSpace(req.Phone),
 		RealName: strings.TrimSpace(req.RealName),
-		Role:     model.SystemUserRoleUser,
-		Status:   1,
-		Enabled:  true,
+		Role:     role,
+		Status:   status,
+		Enabled:  enabled,
 	}
 	if err := s.systemUserRepo.Create(ctx, user); err != nil {
 		logger.Error(err, "Register 创建用户失败: "+username)
 		return nil, errors.New("注册失败: " + err.Error())
+	}
+
+	// 待审核：不签发令牌、不写最后登录、不发欢迎邮件——登录侧既有
+	// `Status != 1 || !Enabled` 校验会拒绝，管理员启用后才可用。
+	//
+	// 注意：model.SystemUser 的 Status/Enabled 带 `gorm:"default:..."` 标签，
+	// GORM 的 Create 会把零值替换成库默认值（status=1/enabled=true）——创建语句
+	// 本身写不进「待审核」。这里用整行回写（repo.Update → SaveWholeRow）落地 0/false。
+	if approvalRequired {
+		user.Status, user.Enabled = 0, false
+		if err := s.systemUserRepo.Update(ctx, user); err != nil {
+			logger.Error(err, "Register 落待审核状态失败: "+username)
+			return nil, errors.New("注册失败: " + err.Error())
+		}
+		logger.Info("Register 用户已创建，待管理员审核: " + username)
+		return &LoginResponse{User: s.toUserResponse(ctx, user), Pending: true}, nil
 	}
 
 	if user.Email != "" {

@@ -111,3 +111,57 @@ func TestProviderVisibleToTenant(t *testing.T) {
 		t.Error("单租户模式应全放行")
 	}
 }
+
+// LLM_ALLOW_INSECURE_BASE_URL：内网明文网关放行开关的回归。
+//
+// 默认 fail-closed（上面那条用例已钉住）；显式开启后只放开「scheme=http」与
+// 「私网/环回主机」两项，SSRF 形态防线（userinfo/fragment/反斜杠/云元数据）不变。
+func TestValidateProviderBaseURL_AllowInsecureBaseURL(t *testing.T) {
+	// 默认关：内网明文仍被拒。
+	if err := ValidateProviderBaseURL("http://192.168.1.55:18080/v1"); err == nil {
+		t.Fatal("未开启开关时，http + 私网必须被拒绝")
+	}
+
+	t.Setenv("LLM_ALLOW_INSECURE_BASE_URL", "1")
+
+	for _, raw := range []string{
+		"http://192.168.1.55:18080/v1",
+		"http://10.0.0.5:8000/v1",
+		"http://127.0.0.1:18080/v1",
+		"http://localhost:18080/v1",
+		"https://192.168.1.55:8443/v1",
+	} {
+		if err := ValidateProviderBaseURL(raw); err != nil {
+			t.Errorf("开启开关后 %q 应放行: %v", raw, err)
+		}
+	}
+
+	// 形态防线在开关开启后依然生效。
+	stillBlocked := []string{
+		"https://user:pass@192.168.1.55/v1",  // userinfo
+		"http://192.168.1.55/v1#@evil",       // fragment
+		"http://192.168.1.55\\@evil/v1",      // 反斜杠
+		"http://metadata.google.internal/v1", // 云元数据主机名
+		"file:///etc/passwd",                 // 非 http/https
+		"gopher://192.168.1.55:6379/_INFO",   // 非 http/https
+	}
+	for _, raw := range stillBlocked {
+		if err := ValidateProviderBaseURL(raw); err == nil {
+			t.Errorf("开关开启后 %q 仍应被拒绝", raw)
+		}
+	}
+}
+
+// 同一开关覆盖 embedding 车道：内网网关常用一个端口同时提供 LLM 与 Embedding。
+func TestValidateEmbeddingBaseURL_AllowInsecureBaseURL(t *testing.T) {
+	if err := ValidateEmbeddingBaseURL("http://192.168.1.55:18080/v1"); err == nil {
+		t.Fatal("未开启开关时，私网 embedding 基址必须被拒绝")
+	}
+	t.Setenv("LLM_ALLOW_INSECURE_BASE_URL", "1")
+	if err := ValidateEmbeddingBaseURL("http://192.168.1.55:18080/v1"); err != nil {
+		t.Errorf("开启开关后私网 embedding 基址应放行: %v", err)
+	}
+	if err := ValidateEmbeddingBaseURL("http://user:pass@192.168.1.55/v1"); err == nil {
+		t.Error("开启开关后仍须拒绝内嵌凭据的基址")
+	}
+}

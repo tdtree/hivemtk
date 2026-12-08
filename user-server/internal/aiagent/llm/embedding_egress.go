@@ -42,6 +42,14 @@ const maxEmbeddingResponseBytes int64 = 8 << 20
 // 允许 http（自建/内网云的 OpenAI 兼容端点常见），但主机必须是公网地址：
 // 环回/RFC1918/链路本地/元数据/CGNAT/0.0.0.0 一律拒绝（urlguard.CheckIP 是唯一事实源）。
 func ValidateEmbeddingBaseURL(raw string) error {
+	// LLM_ALLOW_INSECURE_BASE_URL=1：内网模型网关（常见同时提供 LLM 与 Embedding）
+	// 需要私网基址放行；形态校验（http/https、禁 userinfo/fragment/反斜杠）不变。
+	if allowInsecureBaseURL() {
+		if err := urlguard.ValidateEgressHTTPURLAllowPrivate(raw); err != nil {
+			return fmt.Errorf("%w: %v", ErrEmbeddingBaseURLBlocked, err)
+		}
+		return nil
+	}
 	if err := urlguard.ValidateEgressHTTPURL(raw); err != nil {
 		return fmt.Errorf("%w: %v", ErrEmbeddingBaseURLBlocked, err)
 	}
@@ -63,8 +71,16 @@ func embeddingEgressGuardRequired(cfg *EmbeddingConfig) bool {
 // urlguard.GuardedTransport 在 DialContext.Control 里逐 IP 复校（重定向/DNS
 // rebinding 之后仍生效），刻意不设 Proxy：环境代理会把拨号目标换掉，让复校
 // 只看得到代理地址。需要代理的云端 embedding 属平台配置（走 sharedEmbeddingTransport）。
+//
+// LLM_ALLOW_INSECURE_BASE_URL=1 时降为普通 Transport：与 LLM 车道同口径，
+// 开关声明「网关在内网」，此时内网地址是合法目标。
 var sharedGuardedEmbeddingTransport = func() *http.Transport {
-	tr := urlguard.GuardedTransport()
+	var tr *http.Transport
+	if allowInsecureBaseURL() {
+		tr = &http.Transport{}
+	} else {
+		tr = urlguard.GuardedTransport()
+	}
 	tr.MaxIdleConns = 100
 	tr.MaxIdleConnsPerHost = 20
 	tr.IdleConnTimeout = 90 * time.Second

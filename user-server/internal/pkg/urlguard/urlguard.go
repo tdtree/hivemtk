@@ -110,6 +110,25 @@ func ValidatePublicHTTPURL(raw string) error {
 // 与 ValidatePublicHTTPURL 一样允许 http（部署/自建端点常见），是否强制 https
 // 由调用方按链路（API Key 是否出网）决定。
 func ValidateEgressHTTPURL(raw string) error {
+	if err := validateEgressURLShape(raw); err != nil {
+		return err
+	}
+	return ValidatePublicHTTPURL(raw)
+}
+
+// ValidateEgressHTTPURLAllowPrivate 是 ValidateEgressHTTPURL 的「私网放行」变体。
+//
+// 只用于部署方显式开启 LLM_ALLOW_INSECURE_BASE_URL 的场景：模型网关与 user-server
+// 同处可信内网（本机 one-api / vLLM / 内网推理网关），拨号目标天然是私网地址。
+// 形态校验（userinfo/fragment/反斜杠/scheme）一条不少，只跳过「主机必须公网」
+// 这一步——SSRF 面因此收窄为「可直连内网」，开启前必须确认内网无可被钓鱼的
+// 管理面端点。
+func ValidateEgressHTTPURLAllowPrivate(raw string) error {
+	return validateEgressURLShape(raw)
+}
+
+// validateEgressURLShape 只做形态校验（不回解析主机、不判公网）。
+func validateEgressURLShape(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return errors.New("URL 不能为空")
@@ -127,7 +146,13 @@ func ValidateEgressHTTPURL(raw string) error {
 	if u.Fragment != "" || strings.Contains(trimmed, "#") {
 		return errors.New("URL 不得包含 fragment")
 	}
-	return ValidatePublicHTTPURL(trimmed)
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("仅支持 http/https，实际 %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return errors.New("URL 缺少主机")
+	}
+	return nil
 }
 
 // DialControl 拨号期复校，适配 http.Transport.DialContext.Control 回调签名
