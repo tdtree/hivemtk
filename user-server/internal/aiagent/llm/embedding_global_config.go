@@ -46,6 +46,7 @@ type EmbeddingProviderAccount struct {
 	Model          string `json:"model"`
 	Protocol       string `json:"protocol,omitempty"`
 	Dimensions     int    `json:"dimensions,omitempty"`
+	InputType      string `json:"input_type,omitempty"`
 	QPS            int    `json:"qps,omitempty"`
 	Burst          int    `json:"burst,omitempty"`
 	MaxConcurrency int    `json:"max_concurrency,omitempty"`
@@ -81,6 +82,10 @@ type GlobalEmbeddingOverride struct {
 	// 0 表示不发送（原生 1024 维模型）；1024 用于 Gemini 等默认高维模型。
 	// 存储维度恒为 1024（pgvector 硬约束），这里只影响上游请求体。
 	Dimensions int `json:"dimensions,omitempty"`
+	// InputType 非对称 embedding 模型的建库侧 input_type（如 passage）：
+	// NVIDIA nemotron-* 等强制要求，不传会 400。建库（批量 Embed）发该值，
+	// 检索（EmbedOne）自动改发 query。留空则不发送字段（对称模型默认行为）。
+	InputType string `json:"input_type,omitempty"`
 	// Accounts 多账号列表（高并发场景）。
 	Accounts []EmbeddingProviderAccount `json:"accounts,omitempty"`
 }
@@ -114,6 +119,7 @@ func (o *GlobalEmbeddingOverride) NormalizeAccounts() []EmbeddingProviderAccount
 			return "openai"
 		}(),
 		Dimensions: o.Dimensions,
+		InputType:  strings.TrimSpace(o.InputType),
 	}}
 }
 

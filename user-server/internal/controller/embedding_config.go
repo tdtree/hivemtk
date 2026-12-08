@@ -32,6 +32,7 @@ func GetEmbeddingConfig(ctx *gin.Context) {
 			"model":           a.Model,
 			"protocol":        a.Protocol,
 			"dimensions":      a.Dimensions,
+			"input_type":      a.InputType,
 			"qps":             a.QPS,
 			"burst":           a.Burst,
 			"max_concurrency": a.MaxConcurrency,
@@ -45,6 +46,7 @@ func GetEmbeddingConfig(ctx *gin.Context) {
 		"model":       o.Model,
 		"protocol":    o.Protocol,
 		"dimensions":  o.Dimensions,
+		"input_type":  o.InputType,
 		"api_key_set": o.APIKey != "",
 		"accounts":    accounts,
 	}, "ok")
@@ -71,6 +73,7 @@ func UpdateEmbeddingConfig(ctx *gin.Context) {
 		Model      string                         `json:"model"`
 		Protocol   string                         `json:"protocol"`
 		Dimensions int                            `json:"dimensions"`
+		InputType  string                         `json:"input_type"`
 		Accounts   []llm.EmbeddingProviderAccount `json:"accounts"`
 	}
 	if err := ctx.ShouldBindJSON(&req); err != nil {
@@ -82,6 +85,15 @@ func UpdateEmbeddingConfig(ctx *gin.Context) {
 	case "", "openai", "tei":
 	default:
 		response.Error(ctx, http.StatusBadRequest, "protocol 仅支持 openai 或 tei")
+		return
+	}
+	// 非对称模型（NVIDIA nemotron-* 等）必填 input_type：passage=建库，query=检索。
+	// 留空则不发送字段（对称模型如 bge-m3 的默认行为）。
+	req.InputType = strings.ToLower(strings.TrimSpace(req.InputType))
+	switch req.InputType {
+	case "", "passage", "query":
+	default:
+		response.Error(ctx, http.StatusBadRequest, "input_type 仅支持空、passage 或 query")
 		return
 	}
 	if req.Dimensions != 0 && req.Dimensions != 1024 {
@@ -134,6 +146,7 @@ func UpdateEmbeddingConfig(ctx *gin.Context) {
 		Model:      req.Model,
 		Protocol:   req.Protocol,
 		Dimensions: req.Dimensions,
+		InputType:  req.InputType,
 		Accounts:   req.Accounts,
 	}, actorID); err != nil {
 		response.ErrorFromDB(ctx, err, "保存失败，请稍后重试")

@@ -56,6 +56,20 @@
           <el-radio :value="0">不发送（原生 1024 维模型）</el-radio>
           <el-radio :value="1024">1024（需显式指定维度的模型）</el-radio>
         </el-radio-group>
+        <div class="hint-block">
+          NVIDIA nemotron-* 等模型默认输出 4096 维，<b>必须选 1024</b> 才能落入 pgvector。
+        </div>
+      </el-form-item>
+
+      <el-form-item label="input_type">
+        <el-radio-group v-model="form.input_type">
+          <el-radio value="">不发送（对称模型，如 bge-m3）</el-radio>
+          <el-radio value="passage">passage（非对称模型，如 NVIDIA nemotron-*）</el-radio>
+        </el-radio-group>
+        <div class="hint-block">
+          非对称模型的 <code>input_type</code> 是<b>必填</b>，不传会 400。
+          选 <code>passage</code> 时：建库（批量）发 passage，检索自动改发 query——无需手动切换。
+        </div>
       </el-form-item>
     </el-form>
 
@@ -93,7 +107,8 @@ const form = reactive({
   api_key: '',
   api_key_set: false,
   protocol: 'openai',
-  dimensions: 0
+  dimensions: 0,
+  input_type: ''
 })
 const accounts = ref([])
 const loading = ref(false)
@@ -110,6 +125,7 @@ async function load () {
     form.model = d.model || ''
     form.protocol = d.protocol || 'openai'
     form.dimensions = d.dimensions === 1024 ? 1024 : 0
+    form.input_type = d.input_type || ''
     form.api_key_set = !!d.api_key_set
     form.api_key = '' // 永不回显明文
     accounts.value = Array.isArray(d.accounts) ? d.accounts : []
@@ -134,6 +150,7 @@ async function save () {
       model: form.model.trim(),
       protocol: form.protocol,
       dimensions: form.dimensions,
+      input_type: form.input_type,
       // 留空 → 后端沿用已存 key；accounts 不传 → 后端沿用现有账号池
       ...(form.api_key ? { api_key: form.api_key } : {})
     }
@@ -154,4 +171,5 @@ onMounted(load)
 <style scoped>
 .card-header { display: flex; justify-content: space-between; align-items: center; }
 .hint { margin-left: 12px; color: #909399; font-size: 12px; }
+.hint-block { margin-top: 4px; color: #909399; font-size: 12px; line-height: 1.6; }
 </style>

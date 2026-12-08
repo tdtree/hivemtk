@@ -49,7 +49,11 @@ type EmbeddingConfig struct {
 	// AllowPrivateBaseURL 平台运营方显式放行私网/环回基址（本地推理栈、内网网关）。
 	// 只应由平台装配设置；租户写口恒为 false。
 	AllowPrivateBaseURL bool
-	providerPool        *providerpool.Pool[EmbeddingProviderAccount]
+	// InputType 非对称 embedding 模型的建库侧 input_type（如 passage）。
+	// 非空时：批量 Embed（建库）发送该值，EmbedOne（检索）改发 query；
+	// 空值不发送字段——与既有 OpenAI 兼容端点行为一致。
+	InputType    string
+	providerPool *providerpool.Pool[EmbeddingProviderAccount]
 }
 
 // EmbeddingServiceInterface Embedding 服务接口
@@ -202,6 +206,7 @@ func (s *EmbeddingService) DefaultConfig() *EmbeddingConfig {
 	// 全局手动配置（管理端在线改，存参数中心 embedding.global_override）：优先级在文件之后、
 	// 内置默认之前。enabled=true 且 base_url 非空才生效——只想关掉本地栈而不给
 	// 云端地址时保持 enabled=false，走原有回落链。
+	inputType := ""
 	if o := GetGlobalEmbeddingOverride(); o != nil && o.Enabled {
 		accounts := o.NormalizeAccounts()
 		if len(accounts) > 0 {
@@ -214,6 +219,7 @@ func (s *EmbeddingService) DefaultConfig() *EmbeddingConfig {
 			model = strings.TrimSpace(acc.Model)
 			apiKey = acc.APIKey
 			requestDimensions = acc.Dimensions
+			inputType = strings.TrimSpace(acc.InputType)
 			if p := strings.ToLower(strings.TrimSpace(acc.Protocol)); p != "" {
 				protocol = p
 			}
@@ -250,6 +256,7 @@ func (s *EmbeddingService) DefaultConfig() *EmbeddingConfig {
 		Model:             model,
 		Dimension:         dim,
 		RequestDimensions: requestDimensions,
+		InputType:         inputType,
 		RequestTimeout:    60,
 		MaxRetries:        5,
 		AllowFallback:     allowFallback,
@@ -466,7 +473,16 @@ func isRateLimited(err error) bool {
 }
 
 // EmbedOne 单条向量化
+//
+// 非对称模型（如 NVIDIA nemotron-*）要求区分 query/passage：EmbedOne 是检索侧
+// 入口（查询向量），故当配置了 InputType（建库侧，通常是 passage）时，这里
+// 改用 query；未配置则不发送该字段，行为与既有端点一致。
 func (s *EmbeddingService) EmbedOne(ctx context.Context, cfg *EmbeddingConfig, text string) ([]float32, error) {
+	if cfg != nil && cfg.InputType != "" {
+		clone := *cfg
+		clone.InputType = embeddingInputTypeQuery
+		cfg = &clone
+	}
 	vectors, err := s.Embed(ctx, cfg, []string{text})
 	if err != nil {
 		return nil, err
@@ -481,6 +497,10 @@ type embeddingRequest struct {
 	Model      string   `json:"model"`
 	Input      []string `json:"input"`
 	Dimensions int      `json:"dimensions,omitempty"`
+	// InputType 非对称 embedding 模型的检索/建库声明（NVIDIA nemotron-* 等
+	// 强制要求）：建库走 passage、检索走 query。留空则不发送该字段，
+	// 与既有 OpenAI 兼容端点（含 bge-m3 等对称模型）行为完全一致。
+	InputType string `json:"input_type,omitempty"`
 }
 
 type embeddingResponse struct {
@@ -552,6 +572,7 @@ func (s *EmbeddingService) callProvider(ctx context.Context, cfg *EmbeddingConfi
 		Model:      cfg.Model,
 		Input:      texts,
 		Dimensions: cfg.RequestDimensions,
+		InputType:  cfg.InputType,
 	}
 	if tei {
 		reqBody = teiEmbeddingRequest{Inputs: texts}
@@ -648,3 +669,10 @@ func (s *EmbeddingService) callProvider(ctx context.Context, cfg *EmbeddingConfi
 	}
 	return vectors, nil
 }
+
+// 非对称 embedding 模型的 input_type 取值（NVIDIA nemotron-* 等强制要求）。
+// 建库（批量 Embed）用 passage，检索（EmbedOne）用 query。
+const (
+	embeddingInputTypePassage = "passage"
+	embeddingInputTypeQuery   = "query"
+)
