@@ -912,6 +912,13 @@
       </el-tab-pane>
 
       <el-tab-pane
+        label="Rerank 配置"
+        name="rerank"
+      >
+        <RerankConfig />
+      </el-tab-pane>
+
+      <el-tab-pane
         label="分类统计与出域审计"
         name="modeltype"
       >
@@ -1377,6 +1384,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import { LlmRoutingApi } from '@/api/llmRouting.js'
 import EmbeddingConfig from './EmbeddingConfig.vue'
+import RerankConfig from './RerankConfig.vue'
 import { fmtTime } from '@/utils/time'
 import { isUserReportedError } from '@/utils/errorReporting'
 

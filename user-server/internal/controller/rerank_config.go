@@ -55,7 +55,7 @@ func GetRerankConfig(ctx *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Security     BearerAuth
-// @Param        body   body    object  true  "enabled/base_url/api_key/model/protocol（启用时 base_url 与 model 必填；protocol 空/openai/tei/dashscope）"
+// @Param        body   body    object  true  "enabled/base_url/api_key/model/protocol（启用时 base_url 与 model 必填；protocol 空/openai/tei/dashscope/nvidia）"
 // @Success      200    {object}  response.Response
 // @Failure      400    {object}  response.Response  "body 形状不对，或启用时缺 base_url/model"
 // @Failure      500    {object}  response.Response  "保存失败（含参数中心写口未注入）"
@@ -75,9 +75,9 @@ func UpdateRerankConfig(ctx *gin.Context) {
 	}
 	req.Protocol = strings.ToLower(strings.TrimSpace(req.Protocol))
 	switch req.Protocol {
-	case "", "openai", "tei", "dashscope":
+	case "", "openai", "tei", "dashscope", "nvidia":
 	default:
-		response.Error(ctx, http.StatusBadRequest, "protocol 仅支持 openai / tei / dashscope")
+		response.Error(ctx, http.StatusBadRequest, "protocol 仅支持 openai / tei / dashscope / nvidia")
 		return
 	}
 	if req.Enabled && (req.BaseURL == "" || req.Model == "") {

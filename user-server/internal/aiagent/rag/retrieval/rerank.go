@@ -212,6 +212,12 @@ const (
 	rerankScoreFloor = 0.3
 	// teiProtocol 标识 TEI 原生 rerank 协议（请求 query/texts，响应 [{index,score}]）
 	teiProtocol = "tei"
+	// nvidiaProtocol 标识 NVIDIA NIM reranking 协议（模型名在路径里）：
+	// POST {base}/v1/retrieval/nvidia/{model}/reranking
+	// {"model":"...","query":{"text":"..."},"passages":[{"text":"..."}]}
+	// 响应 {"rankings":[{"index":0,"logit":-1.32}]}——logit 由
+	// normalizeRerankScores 统一做 sigmoid，无需上游换算。
+	nvidiaProtocol = "nvidia"
 )
 
 // DefaultRerankConfig 读取重排配置（配置文件为准，其次环境变量，最后内置默认）
@@ -465,6 +471,19 @@ func warnRerankOnce(format string, args ...any) {
 func resolveRerankEndpoint(cfg *RerankConfig) string {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 
+	// ⑤ NVIDIA NIM reranking：模型名在路径里，base 只到 host；
+	//    用户也可直接粘完整 invoke_url（已含 /reranking）则原样使用。
+	if isNvidiaProtocol(cfg.Protocol) {
+		p := rerankBasePath(base)
+		if strings.HasSuffix(p, "/reranking") {
+			return base
+		}
+		if strings.Contains(p, "/retrieval/") {
+			return base + "/reranking"
+		}
+		return base + "/v1/retrieval/nvidia/" + nvidiaRerankPath(cfg.Model) + "/reranking"
+	}
+
 	// ④ TEI 原生：base 可为裸 host 或已带 /rerank 的完整端点，不补 /v1
 	if isTeiProtocol(cfg.Protocol) {
 		if strings.HasSuffix(rerankBasePath(base), "/rerank") {
@@ -551,6 +570,20 @@ func isDashscopeProtocol(protocol string) bool {
 // isTeiProtocol 判断是否走 TEI 原生协议（请求 query/texts，响应 [{index,score}]）
 func isTeiProtocol(protocol string) bool {
 	return strings.ToLower(strings.TrimSpace(protocol)) == teiProtocol
+}
+
+// isNvidiaProtocol 判断是否走 NVIDIA NIM reranking 协议（模型名在路径、query/passages 嵌套）。
+func isNvidiaProtocol(protocol string) bool {
+	return strings.ToLower(strings.TrimSpace(protocol)) == nvidiaProtocol
+}
+
+// nvidiaRerankPath 把模型名转成路径段：NVIDIA 的 vendor 前缀固定为 nvidia，
+// 而官方模型 ID 带同名前缀（nvidia/nemotron-3.5-rerank-8b），直接拼会变成
+// /retrieval/nvidia/nvidia/... 重复一层，所以剥掉一次。
+func nvidiaRerankPath(model string) string {
+	m := strings.TrimSpace(model)
+	m = strings.TrimPrefix(m, "nvidia/")
+	return m
 }
 
 // teiRerankRequest TEI 原生请求体：
@@ -684,7 +717,10 @@ func (r *LocalReranker) Rerank(ctx context.Context, query string, docs []RerankD
 		}
 		res, err := r.callOnce(ctx, endpoint, timeout, cfg, query, texts)
 		if err == nil {
-			return mapRerankResults(docs, res), nil
+			// NVIDIA 回的是未标定的 logit（相关文档也可能 ≈ -1.3），0.3 的概率阈值
+			// 对它没有意义：套上去会把整批候选都判成「知识不足」并降级回 RRF。
+			// 该协议只做排序、不做概率域过滤；其余协议保持既有阈值语义不变。
+			return mapRerankResultsWithFloor(docs, res, !isNvidiaProtocol(cfg.Protocol)), nil
 		}
 		lastErr = err
 		// P2-2：4xx（除 429）是请求本身的问题（400 参数 / 401 鉴权 / 404 端点错），
@@ -729,11 +765,22 @@ func isRetryableRerankErr(err error) bool {
 func (r *LocalReranker) callOnce(ctx context.Context, endpoint string, timeout time.Duration, cfg *RerankConfig, query string, texts []string) (*rerankResponse, error) {
 	tei := isTeiProtocol(cfg.Protocol)
 	dashscope := isDashscopeProtocol(cfg.Protocol)
+	nvidia := isNvidiaProtocol(cfg.Protocol)
 	var body []byte
 	var err error
 	switch {
 	case tei:
 		body, err = json.Marshal(teiRerankRequest{Query: query, Texts: texts, Truncate: true})
+	case nvidia:
+		passages := make([]nvidiaRerankPassage, 0, len(texts))
+		for _, t := range texts {
+			passages = append(passages, nvidiaRerankPassage{Text: t})
+		}
+		body, err = json.Marshal(nvidiaRerankRequest{
+			Model:    cfg.Model,
+			Query:    nvidiaRerankText{Text: query},
+			Passages: passages,
+		})
 	case dashscope:
 		body, err = json.Marshal(dashscopeRequest{
 			Model:      cfg.Model,
@@ -793,6 +840,17 @@ func (r *LocalReranker) callOnce(ctx context.Context, endpoint string, timeout t
 		return ds.toRerankResponse(cfg.Model), nil
 	}
 
+	if nvidia {
+		var nr nvidiaRerankResponse
+		if err := json.Unmarshal(respBody, &nr); err != nil {
+			return nil, fmt.Errorf("decode NVIDIA rerank response: %w (body=%s)", err, truncateRerankBody(respBody))
+		}
+		if nr.Error != nil {
+			return nil, fmt.Errorf("NVIDIA rerank API error: %s", truncateRerankBody([]byte(nr.Error.Message)))
+		}
+		return nr.toRerankResponse(cfg.Model), nil
+	}
+
 	var rr rerankResponse
 	if err := json.Unmarshal(respBody, &rr); err != nil {
 		return nil, fmt.Errorf("decode rerank response: %w (body=%s)", err, truncateRerankBody(respBody))
@@ -850,6 +908,11 @@ func normalizeRerankScores(scores []float64) []float64 {
 }
 
 func mapRerankResults(docs []RerankDoc, rr *rerankResponse) []RerankResult {
+	return mapRerankResultsWithFloor(docs, rr, true)
+}
+
+// mapRerankResultsWithFloor applyFloor=false 时只排序不过滤（未标定 logit 的协议用）。
+func mapRerankResultsWithFloor(docs []RerankDoc, rr *rerankResponse, applyFloor bool) []RerankResult {
 	type scored struct {
 		id    string
 		score float64
@@ -868,11 +931,11 @@ func mapRerankResults(docs []RerankDoc, rr *rerankResponse) []RerankResult {
 	results := make([]scored, 0, len(docs))
 	for i, d := range docs {
 		score := scoredMap[i]
-		if score >= rerankScoreFloor {
+		if !applyFloor || score >= rerankScoreFloor {
 			results = append(results, scored{id: d.ID, score: score})
 		}
 	}
-	if len(results) == 0 && len(docs) > 0 {
+	if applyFloor && len(results) == 0 && len(docs) > 0 {
 		logger.Warnf("[rerank] 整批 %d 候选均低于 scoreFloor=%.2f，疑似模型/阈值不匹配或查询过短", len(docs), rerankScoreFloor)
 	}
 	sort.SliceStable(results, func(a, b int) bool {
@@ -926,4 +989,61 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// nvidiaRerankRequest NVIDIA NIM reranking 请求体：
+// POST {base}/v1/retrieval/nvidia/{model}/reranking
+// {"model":"nvidia/nemotron-3.5-rerank-8b",
+//
+//	"query":{"text":"..."},"passages":[{"text":"..."}]}
+//
+// 与 OpenAI 兼容的 {query:"...",documents:[...]} 形状不同（嵌套对象 + passages），
+// 且 model 同时出现在路径与请求体里，两者都必须给。
+type nvidiaRerankRequest struct {
+	Model    string                `json:"model"`
+	Query    nvidiaRerankText      `json:"query"`
+	Passages []nvidiaRerankPassage `json:"passages"`
+}
+
+type nvidiaRerankText struct {
+	Text string `json:"text"`
+}
+
+type nvidiaRerankPassage struct {
+	Text string `json:"text"`
+	// Image 图文重排时才需要（data:image/...;base64,...），纯文本不发送。
+	Image string `json:"image,omitempty"`
+}
+
+// nvidiaRerankResponse NVIDIA 响应：
+// {"rankings":[{"index":0,"logit":-1.32},{"index":1,"logit":-3.27}],"usage":{...}}
+//
+// logit 是 cross-encoder 原始分（可为负），normalizeRerankScores 在出现越界值时
+// 统一做 sigmoid，与 llama.cpp 的处理口径一致，这里原样透传即可。
+type nvidiaRerankResponse struct {
+	Rankings []struct {
+		Index int     `json:"index"`
+		Logit float64 `json:"logit"`
+	} `json:"rankings"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+// toRerankResponse 转成既有 rerankResponse 形状，使 mapRerankResults /
+// normalizeRerankScores / rerankScoreFloor 等下游逻辑完全复用。
+func (n nvidiaRerankResponse) toRerankResponse(model string) *rerankResponse {
+	rr := &rerankResponse{Model: model}
+	if len(n.Rankings) == 0 {
+		return rr
+	}
+	rr.Results = make([]struct {
+		Index          int     `json:"index"`
+		RelevanceScore float64 `json:"relevance_score"`
+	}, len(n.Rankings))
+	for i, it := range n.Rankings {
+		rr.Results[i].Index = it.Index
+		rr.Results[i].RelevanceScore = it.Logit
+	}
+	return rr
 }
