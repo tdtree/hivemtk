@@ -651,10 +651,15 @@ function getConversationList() {
   const out = [];
   const ids = new Set();
   for (const item of items) {
-    if (!item || !item.offsetParent) continue; 
+    // 用 isVisibleElement 而非裸 offsetParent：真机新版私信面板是 fixed 定位，
+    // offsetParent 恒为 null，会把全部会话项判成不可见而丢弃（实测 11 项匹配、可见仅 2 项，
+    // 丢掉的全是 id 属性齐全的真会话，表现为「全量同步 遍历会话: 0」）。
+    if (!item || !isVisibleElement(item)) continue;
     // 会话 id：优先 data-conversation-id（ConversationShortID，与后端 webhook 格式一致）；
     // 其次用户链接或受限MAIN读器的稳定peer；昵称只能展示，不能派生身份。
-    let id = item.getAttribute('data-conversation-id') || item.getAttribute('data-sec_uid') || item.getAttribute('data-id') || null;
+    let id = item.getAttribute('data-conversation-id') || item.getAttribute('data-sec_uid') || item.getAttribute('data-id')
+      // MAIN 身份读器写下的权威 peer 证据（实测新版面板每行都有 data-hivebridge-peer-id）
+      || item.getAttribute('data-hivebridge-peer-id') || null;
     if (!id) {
       const link = item.querySelector('a[href*="/user/"]');
       if (link) {
