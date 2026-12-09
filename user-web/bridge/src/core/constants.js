@@ -15,6 +15,17 @@
 // 扩展与 user-server 之间只有 HTTP：
 // 上行 /api/channelbus/gateway、下行轮询 /api/channelbus/outbox、
 // 回执 /api/channelbus/outbox/ack。扩展不使用 WebSocket。
+// ALLOW_INSECURE_HTTP 自建局域网放行开关（默认关闭）。
+// 背景：background/http-relay.js 的转发边界只允许 http://localhost|127.0.0.1|[::1]，
+// 自建实例把 user-server 装在 NAS 上（如 http://192.168.1.55:8204）会被判「配置边界不合法」，
+// 表现为「uplink flush 失败 / HTTP 中转失败或范围未确认」——消息采到了却发不出去。
+// 打开后追加放行私网网段（10/8、172.16/12、192.168/16、169.254/16、fc00::/7、fe80::/10），
+// 仍拒绝公网明文 http。这是有意做成默认关闭的开关，开源默认行为零变化。
+/* global __BRIDGE_ALLOW_INSECURE_HTTP__ */
+export const ALLOW_INSECURE_HTTP = String(
+  typeof __BRIDGE_ALLOW_INSECURE_HTTP__ !== 'undefined' ? __BRIDGE_ALLOW_INSECURE_HTTP__ : ''
+) === '1';
+
 export const DEFAULT_USER_SERVER = {
   host: 'localhost',
   port: 8204,

@@ -1,4 +1,5 @@
 import { HTTP_INGEST_DEFAULTS, buildAuthHeaders } from '../core/http-ingest.js';
+import { ALLOW_INSECURE_HTTP } from '../core/constants.js';
 import { pickContentScriptFile } from './injector.js';
 
 const pending = new Map();
@@ -70,12 +71,35 @@ function untilAborted(work, signal) {
   });
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+// isPrivateHttpHost 私网/链路本地地址判定（仅当 ALLOW_INSECURE_HTTP 打开时用于放行）。
+// 只覆盖 RFC1918 + 169.254 + IPv6 ULA/链路本地；公网明文 http 仍一律拒绝。
+export function isPrivateHttpHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (h === 'localhost' || h === '::1') return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
+  const m = h.match(/^172\.(\d{1,3})\./);
+  if (m) {
+    const n = Number(m[1]);
+    if (n >= 16 && n <= 31) return true;
+  }
+  return /^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h);
+}
+
+// httpHostAllowed 明文 http 允许的主机：环回恒允许；私网需显式开关。
+export function httpHostAllowed(hostname) {
+  if (LOOPBACK_HOSTS.has(hostname)) return true;
+  return ALLOW_INSECURE_HTTP && isPrivateHttpHost(hostname);
+}
+
 function configuredRequest(message, cfg, channel, perChannelTokens = {}) {
   if (typeof cfg?.serverUrl !== 'string' || typeof cfg.token !== 'string' || !cfg.token.trim()) throw new Error('配置未确认');
   const base = new URL(cfg.serverUrl.replace(/^ws/, 'http'));
   if (base.username || base.password || base.search || base.hash
     || !['https:', 'http:'].includes(base.protocol)
-    || (base.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname))) throw new Error('配置边界不合法');
+    || (base.protocol === 'http:' && !httpHostAllowed(base.hostname))) throw new Error('配置边界不合法');
   const url = new URL(message.url);
   const prefix = base.pathname.replace(/\/$/, '');
   const path = url.pathname.slice(prefix.length);

@@ -56,6 +56,7 @@ for (const [name, entry] of Object.entries(entries)) {
       // process.env.X 只会留下 `typeof process<"u" && …` 的运行时短路，
       // 注入被静默丢弃（2026-11-04 二次审核实测：带 env 构建出的包仍不预填）。
       __BRIDGE_ONLINE_SERVER__: JSON.stringify(process.env.BRIDGE_ONLINE_SERVER || ''),
+      __BRIDGE_ALLOW_INSECURE_HTTP__: JSON.stringify(process.env.BRIDGE_ALLOW_INSECURE_HTTP || ''),
     },
   };
   if (watch) {

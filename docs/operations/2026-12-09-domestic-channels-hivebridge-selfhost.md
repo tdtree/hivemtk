@@ -156,6 +156,34 @@ popup 三个字段：
 
 点「测试连接」应返回 200（读 capabilities）。**识别码留空则所有请求 401。**
 
+### ⚠️ 第二个必踩的坑：扩展拒绝私网明文 http
+
+`src/background/http-relay.js` 的转发边界原本只允许 `http://localhost|127.0.0.1|[::1]`，
+自建实例填 `http://192.168.1.55:8204` 会被判「配置边界不合法」，而这条异常在调用侧被
+兜底成一句 `HTTP 中转失败或范围未确认`——**症状是「消息采到了却发不出去」**：
+
+```
+[bridge:uplink] uplink flush 失败，2 条保留待重传 HTTP 中转失败或范围未确认
+[bridge:content] 桥接统计 {channel: 'douyin', active: true, inbound: 8, ...}
+```
+
+修复是默认关闭的构建开关（开源默认行为零变化）：
+
+```bash
+BRIDGE_ALLOW_INSECURE_HTTP=1 npm run build
+```
+
+打开后放行 RFC1918 / 169.254 / IPv6 ULA 与链路本地，**公网明文 http 仍拒绝**。
+判定函数与开关语义由 `test/relay-insecure-http.test.js` 钉死（3 组 19 断言）。
+
+```bash
+# 两个开关一起构建自建包
+BRIDGE_ONLINE_SERVER=http://192.168.1.55:8204 BRIDGE_ALLOW_INSECURE_HTTP=1 npm run build
+```
+
+> 注意：`dist` 是 minify 产物，中文字符串会被转成 `\uXXXX`。用 grep 查中文会误判为
+> 「没编进去」，要验证请用 `node -e` 读 UTF-8 后 `includes`，或直接搜正则字面量。
+
 ### ⚠️ 必踩的坑：扩展来源被 CORS 拦
 
 `internal/router/router.go` 对 `chrome-extension://` 来源是 **fail-closed**：
