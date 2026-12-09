@@ -321,7 +321,14 @@ export function startBridge(channel, buildAdapter) {
         });
       });
     } catch (e) {
-      log.warn('getConfig 异常（fallback 默认）', e && e.message);
+      // 扩展更新/重载后本页内容脚本会 immediately 失效（chrome.runtime 断开），
+      // 旧实现静默回退到默认地址（localhost），于是把消息发到本机端口、无限重试，
+      // 日志只剩 ERR_CONNECTION_REFUSED，看不出真正原因。这里给出可执行的指引。
+      if (/Extension context invalidated/i.test(String(e && e.message))) {
+        log.warn('扩展已被更新或重新加载，本页内容脚本已失效：请刷新页面（F5）后重新上报');
+      } else {
+        log.warn('getConfig 异常（fallback 默认）', e && e.message);
+      }
       resolve({ serverUrl: DEFAULT_USER_SERVER.baseUrl, token: '', tenantCode: '' });
     }
   });
