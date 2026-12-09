@@ -660,6 +660,24 @@ function runDeepSelfcheck(tab, header) {
 // 把 DOM 快照渲染成易读文本
 function formatDeepSnapshot(s) {
   const lines = [];
+  // 会话列表可枚举性（定位「全量同步遍历 0 会话」）：只读探针，由 content/common.js 产出。
+  if (s.convList) {
+    const c = s.convList;
+    lines.push('=== 会话列表可枚举性 ===');
+    if (c.error) {
+      lines.push('  探针异常: ' + c.error);
+    } else {
+      lines.push(`  匹配到 ${c.total} 项，可见 ${c.visible} 项`);
+      for (const [sel, n] of Object.entries(c.hitBySelector || {})) lines.push(`    ${String(n).padStart(4)}  ${sel}`);
+      for (const it of c.sample || []) {
+        lines.push(`  - vis=${it.vis} cls=${it.cls}`);
+        if (it.attrs && it.attrs.length) lines.push('      attrs: ' + it.attrs.join(' | '));
+        if (it.userLink) lines.push('      userLink: ' + it.userLink);
+        if (it.txt) lines.push('      txt: ' + it.txt);
+      }
+    }
+    lines.push('');
+  }
   lines.push('=== 深度自检（DOM 快照）===');
   lines.push(`URL: ${s.url}`);
   lines.push(`域名: ${s.hostname}`);

@@ -30,12 +30,55 @@ function handleSelfcheck(adapter, sendResponse, diag) {
   }
 }
 
+// probeConversationList 会话列表可枚举性探针（只读，不点击、不改 DOM）。
+// 用途：定位「全量同步遍历 0 会话」到底卡在哪一环——
+//   total 大而 visible 小 → 虚拟列表，需分轮滚动；
+//   行上带 data-conversation-id 之类属性 → 只是默认选择器没覆盖；
+//   三种 id 来源全 miss（无 data 属性、无 /user/ 链接、MAIN 读器未写 PEER）→ 无法枚举，只能靠巡检逐个点开。
+function probeConversationList() {
+  try {
+    const sels = [
+      '#island_b69f5 li',
+      '[data-e2e="conversation-item"]',
+      '.semi-list-item-body-main',
+      '[class*="conversation-item" i]',
+      '[data-e2e="conversation-list-item"]',
+      '[class*="conversationListItem" i]',
+      '[class*="ConversationListItem" i]',
+    ];
+    const items = [];
+    const hitBySelector = {};
+    for (const sel of sels) {
+      try {
+        const n = document.querySelectorAll(sel);
+        hitBySelector[sel] = n.length;
+        for (const el of n) if (!items.includes(el)) items.push(el);
+      } catch (_) { hitBySelector[sel] = 'ERR'; }
+    }
+    const visible = items.filter((el) => el.offsetParent);
+    return {
+      total: items.length,
+      visible: visible.length,
+      hitBySelector,
+      sample: items.slice(0, 5).map((el) => ({
+        cls: String(el.className || '').slice(0, 44),
+        vis: !!el.offsetParent,
+        attrs: [...el.attributes].map((a) => a.name + '=' + String(a.value).slice(0, 26)).slice(0, 12),
+        userLink: String(el.querySelector('a[href*="/user/"]')?.getAttribute('href') || '').slice(0, 48),
+        txt: String(el.innerText || '').replace(/\s+/g, ' ').slice(0, 20),
+      })),
+    };
+  } catch (e) {
+    return { error: String(e && e.message || e) };
+  }
+}
+
 function handleDeepSelfcheck(sendResponse) {
   Promise.resolve()
     .then(() => scanDomSnapshot())
     .then((snapshot) => {
       try {
-        sendResponse({ ok: true, ...snapshot });
+        sendResponse({ ok: true, ...snapshot, convList: probeConversationList() });
       } catch (e) {
         log.warn('deepSelfcheck sendResponse 失败（port 已关闭？）', e);
       }
