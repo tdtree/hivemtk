@@ -269,6 +269,25 @@ function pickRecommendedSelector(visibleInputs) {
   return null;
 }
 
+// accountFallbackFromCode 平台 DOM 读不到「自身账号」时的稳定兜底标识。
+// 背景：抖音 /chat 在部分环境（如指纹浏览器）拿不到 window.SSR_RENDER_DATA，/user/ 链接与
+// localStorage 缓存也都 miss，getAccountId() 返回空；调用方只能退化成字符串 'default'。
+// 而下行轮询在 accountId==='default' 时直接拒发（http-ingest.js 的 outbound 作用域校验），
+// 于是「私信进得来、AI 回复出不去」。
+// 服务端会用 X-Channel-Identify-Code 把 account_id 规范化成内部账号行
+// （internal/bridge 的 BindBridgeRequestIdentity），所以这里只需要「同一识别码恒相同、
+// 且不等于 'default'」的值即可让下行成立；不同识别码必须不同，避免串号。
+export function accountFallbackFromCode(token) {
+  const s = String(token || '').trim();
+  if (!s) return '';
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return 'cid-' + h.toString(16).padStart(8, '0');
+}
+
 export function startBridge(channel, buildAdapter) {
   if (window.__bridgeStarted) {
     log.info('桥接已启动（重复注入忽略）', channel);
@@ -410,7 +429,20 @@ export function startBridge(channel, buildAdapter) {
     let capabilityGeneration = 0;
 
 
-    const resolveAccountId = () => (typeof adapter.getAccountId === 'function' && adapter.getAccountId()) || 'default';
+    // 兜底标识随识别码变化刷新；识别码为空时保持旧行为（'default'，下行仍 fail-closed）。
+    let accountFallback = '';
+    const refreshAccountFallback = () => {
+      getConfig().then((cfg) => {
+        const next = accountFallbackFromCode(cfg && cfg.token);
+        if (next) accountFallback = next;
+      }).catch(() => {  });
+    };
+    refreshAccountFallback();
+    const resolveAccountId = () => {
+      const domId = (typeof adapter.getAccountId === 'function' && adapter.getAccountId()) || '';
+      if (domId) return domId;
+      return accountFallback || 'default';
+    };
     const uplink = new Uplink({ channel, getConfig });
     const submitIngest = (message) => {
       if (!message) return;
@@ -465,6 +497,7 @@ export function startBridge(channel, buildAdapter) {
     const onConfigChanged = (changes, area) => {
       if (area !== 'local' || !changes?.bridgeConfig || _closed) return;
       pollingLoop.cancelPendingOutbound?.();
+      refreshAccountFallback();
       try { adapter.setFollowUserEnabled(false, []); } catch (_) {  }
       refreshCapabilities();
     };
